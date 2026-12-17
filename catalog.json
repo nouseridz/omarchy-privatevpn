@@ -1,0 +1,102 @@
+{
+  "source": "https://privatevpn.com/serverlist",
+  "updated": "2026-12-17",
+  "protocols": {
+    "openvpn": {"label": "OpenVPN", "ports": [1194, 443], "transport": ["udp", "tcp"]},
+    "wireguard": {"label": "WireGuard", "ports": [3389], "transport": ["udp"]}
+  },
+  "regions": [
+    {
+      "name": "Europe",
+      "countries": [
+        {"name": "Austria", "code": "AT", "cities": [{"name": "Wien", "host": "at-wie.pvdata.host"}]},
+        {"name": "Belgium", "code": "BE", "cities": [{"name": "Brussels", "host": "be-bru.pvdata.host"}]},
+        {"name": "Bulgaria", "code": "BG", "cities": [{"name": "Sofia", "host": "bg-sof.pvdata.host"}]},
+        {"name": "Croatia", "code": "HR", "cities": [{"name": "Zagreb", "host": "hr-zag.pvdata.host"}]},
+        {"name": "Cyprus", "code": "CY", "cities": [{"name": "Limassol", "host": "cy-lim.pvdata.host"}]},
+        {"name": "Czech Republic", "code": "CZ", "cities": [{"name": "Prague", "host": "cz-pra.pvdata.host"}]},
+        {"name": "Denmark", "code": "DK", "cities": [{"name": "Copenhagen", "host": "dk-cop.pvdata.host"}]},
+        {"name": "Estonia", "code": "EE", "cities": [{"name": "Tallinn", "host": "ee-tal.pvdata.host"}]},
+        {"name": "Finland", "code": "FI", "cities": [{"name": "Espoo", "host": "fi-esp.pvdata.host"}]},
+        {"name": "France", "code": "FR", "cities": [{"name": "Paris", "host": "fr-par.pvdata.host"}]},
+        {"name": "Germany", "code": "DE", "cities": [{"name": "Berlin", "host": "de-ber.pvdata.host"}, {"name": "Frankfurt", "host": "de-fra.pvdata.host"}]},
+        {"name": "Greece", "code": "GR", "cities": [{"name": "Athens", "host": "gr-ath.pvdata.host"}]},
+        {"name": "Hungary", "code": "HU", "cities": [{"name": "Budapest", "host": "hu-bud.pvdata.host"}]},
+        {"name": "Iceland", "code": "IS", "cities": [{"name": "Reykjavik", "host": "is-rey.pvdata.host"}]},
+        {"name": "Ireland", "code": "IE", "cities": [{"name": "Dublin", "host": "ie-dub.pvdata.host"}]},
+        {"name": "Isle of Man", "code": "IM", "cities": [{"name": "Ballasalla", "host": "im-bal.pvdata.host"}]},
+        {"name": "Israel", "code": "IL", "cities": [{"name": "Tel Aviv", "host": "il-tel.pvdata.host"}]},
+        {"name": "Italy", "code": "IT", "cities": [{"name": "Milan", "host": "it-mil.pvdata.host"}]},
+        {"name": "Latvia", "code": "LV", "cities": [{"name": "Riga", "host": "lv-rig.pvdata.host"}]},
+        {"name": "Lithuania", "code": "LT", "cities": [{"name": "Siauliai", "host": "lt-sia.pvdata.host"}]},
+        {"name": "Luxembourg", "code": "LU", "cities": [{"name": "Luxembourg City", "host": "lu-lux.pvdata.host"}]},
+        {"name": "Malta", "code": "MT", "cities": [{"name": "Qormi", "host": "mt-qor.pvdata.host"}]},
+        {"name": "Moldova", "code": "MD", "cities": [{"name": "Chisinau", "host": "md-chi.pvdata.host"}]},
+        {"name": "Netherlands", "code": "NL", "cities": [{"name": "Amsterdam", "host": "nl-ams.pvdata.host"}]},
+        {"name": "Norway", "code": "NO", "cities": [{"name": "Oslo", "host": "no-osl.pvdata.host"}]},
+        {"name": "Poland", "code": "PL", "cities": [{"name": "Torun", "host": "pl-tor.pvdata.host"}]},
+        {"name": "Portugal", "code": "PT", "cities": [{"name": "Lisbon", "host": "pt-lis.pvdata.host"}]},
+        {"name": "Romania", "code": "RO", "cities": [{"name": "Bukarest", "host": "ro-buk.pvdata.host"}]},
+        {"name": "Serbia", "code": "RS", "cities": [{"name": "Belgrade", "host": "rs-bel.pvdata.host"}]},
+        {"name": "Slovakia", "code": "SK", "cities": [{"name": "Bratislava", "host": "sk-bra.pvdata.host"}]},
+        {"name": "Spain", "code": "ES", "cities": [{"name": "Madrid", "host": "es-mad.pvdata.host"}]},
+        {"name": "Sweden", "code": "SE", "cities": [{"name": "Gothenburg", "host": "se-got.pvdata.host"}, {"name": "Kista", "host": "se-kis.pvdata.host"}, {"name": "Stockholm", "host": "se-sto.pvdata.host"}]},
+        {"name": "Switzerland", "code": "CH", "cities": [{"name": "Zurich", "host": "ch-zur.pvdata.host"}]},
+        {"name": "Turkey", "code": "TR", "cities": [{"name": "Istanbul", "host": "tr-ist.pvdata.host"}]},
+        {"name": "Ukraine", "code": "UA", "cities": [{"name": "Nikolaev", "host": "ua-nik.pvdata.host"}]},
+        {"name": "United Kingdom", "code": "GB", "cities": [{"name": "London", "host": "uk-lon.pvdata.host"}, {"name": "Manchester", "host": "uk-man.pvdata.host"}]}
+      ]
+    },
+    {
+      "name": "North America",
+      "countries": [
+        {"name": "Canada", "code": "CA", "cities": [{"name": "Montreal", "host": "ca-mon.pvdata.host"}, {"name": "Toronto", "host": "ca-tor.pvdata.host"}, {"name": "Vancouver", "host": "ca-van.pvdata.host"}]},
+        {"name": "Mexico", "code": "MX", "cities": [{"name": "Mexico City", "host": "mx-mex.pvdata.host"}]},
+        {"name": "United States", "code": "US", "cities": [{"name": "Atlanta", "host": "us-atl.pvdata.host"}, {"name": "Buffalo", "host": "us-buf.pvdata.host"}, {"name": "Chicago", "host": "us-chi.pvdata.host"}, {"name": "Dallas", "host": "us-dal.pvdata.host"}, {"name": "Denver", "host": "us-den.pvdata.host"}, {"name": "Las Vegas", "host": "us-las.pvdata.host"}, {"name": "Los Angeles", "host": "us-los.pvdata.host"}, {"name": "Miami", "host": "us-mia.pvdata.host"}, {"name": "New Jersey", "host": "us-jer.pvdata.host"}, {"name": "New York", "host": "us-nyc.pvdata.host"}, {"name": "Phoenix", "host": "us-pho.pvdata.host"}, {"name": "Seattle", "host": "us-sea.pvdata.host"}]}
+      ]
+    },
+    {
+      "name": "South America",
+      "countries": [
+        {"name": "Argentina", "code": "AR", "cities": [{"name": "Buenos Aires", "host": "ar-bue.pvdata.host"}]},
+        {"name": "Brazil", "code": "BR", "cities": [{"name": "Sao Paulo", "host": "br-sao.pvdata.host"}]},
+        {"name": "Chile", "code": "CL", "cities": [{"name": "Santiago", "host": "cl-san.pvdata.host"}]},
+        {"name": "Colombia", "code": "CO", "cities": [{"name": "Bogota", "host": "co-bog.pvdata.host"}]},
+        {"name": "Costa Rica", "code": "CR", "cities": [{"name": "San Jose", "host": "cr-san.pvdata.host"}]},
+        {"name": "Panama", "code": "PA", "cities": [{"name": "Panama City", "host": "pa-pan.pvdata.host"}]},
+        {"name": "Peru", "code": "PE", "cities": [{"name": "Lima", "host": "pe-lim.pvdata.host"}]}
+      ]
+    },
+    {
+      "name": "Asia",
+      "countries": [
+        {"name": "Hong Kong", "code": "HK", "cities": [{"name": "Hong Kong", "host": "hk-hon.pvdata.host"}]},
+        {"name": "India", "code": "IN", "cities": [{"name": "Bangalore", "host": "in-ban.pvdata.host"}, {"name": "Mumbai", "host": "in-mum.pvdata.host"}]},
+        {"name": "Indonesia", "code": "ID", "cities": [{"name": "Jakarta", "host": "id-jak.pvdata.host"}]},
+        {"name": "Japan", "code": "JP", "cities": [{"name": "Tokyo", "host": "jp-tok.pvdata.host"}]},
+        {"name": "Malaysia", "code": "MY", "cities": [{"name": "Kuala Lumpur", "host": "my-kua.pvdata.host"}]},
+        {"name": "Philippines", "code": "PH", "cities": [{"name": "Manila", "host": "ph-man.pvdata.host"}]},
+        {"name": "Singapore", "code": "SG", "cities": [{"name": "Singapore", "host": "sg-sin.pvdata.host"}]},
+        {"name": "South Korea", "code": "KR", "cities": [{"name": "Seoul", "host": "kr-seo.pvdata.host"}]},
+        {"name": "Taiwan", "code": "TW", "cities": [{"name": "Taipei", "host": "tw-tai.pvdata.host"}]},
+        {"name": "Thailand", "code": "TH", "cities": [{"name": "Bangkok", "host": "th-ban.pvdata.host"}]},
+        {"name": "United Arab Emirates", "code": "AE", "cities": [{"name": "Dubai", "host": "ae-dub.pvdata.host"}]},
+        {"name": "Vietnam", "code": "VN", "cities": [{"name": "Ho Chi Minh City", "host": "vn-hoc.pvdata.host"}]}
+      ]
+    },
+    {
+      "name": "Oceania",
+      "countries": [
+        {"name": "Australia", "code": "AU", "cities": [{"name": "Brisbane", "host": "au-bri.pvdata.host"}, {"name": "Melbourne", "host": "au-mel.pvdata.host"}, {"name": "Perth", "host": "au-per.pvdata.host"}, {"name": "Sydney", "host": "au-syd.pvdata.host"}]},
+        {"name": "New Zealand", "code": "NZ", "cities": [{"name": "Auckland", "host": "nz-auc.pvdata.host"}]}
+      ]
+    },
+    {
+      "name": "Africa",
+      "countries": [
+        {"name": "Nigeria", "code": "NG", "cities": [{"name": "Lagos", "host": "ng-lag.pvdata.host"}]},
+        {"name": "South Africa", "code": "ZA", "cities": [{"name": "Johannesburg", "host": "za-joh.pvdata.host"}]}
+      ]
+    }
+  ]
+}

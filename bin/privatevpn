@@ -1,0 +1,658 @@
+#!/usr/bin/env python3
+"""PrivateVPN backend for the Omarchy shell plugin.
+
+Talks to NetworkManager through nmcli, keeps the account credentials in the
+Secret Service keyring, and drives the system-wide kill switch through the
+root-owned helper at /usr/local/bin/privatevpn-killswitch.
+
+Every command prints one JSON object on stdout. Failures print
+{"ok": false, "error": "..."} and exit 1.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from typing import Any
+
+APP_ID = "atiku.privatevpn"
+PLUGIN_DIR = Path(__file__).resolve().parent.parent
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / APP_ID
+STATE_FILE = STATE_DIR / "state.json"
+CONFIG_DIR = Path.home() / ".config/openvpn"
+CATALOG_FILE = PLUGIN_DIR / "catalog.json"
+TEMPLATE_FILE = PLUGIN_DIR / "templates/openvpn.ovpn"
+OPENVPN_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "privatevpn/openvpn"
+WIREGUARD_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "privatevpn/wireguard"
+KILLSWITCH = "/usr/local/bin/privatevpn-killswitch"
+SUDO = "/usr/bin/sudo"
+NMCLI = "/usr/bin/nmcli"
+SECRET_TOOL = "/usr/bin/secret-tool"
+CONNECTION_PREFIXES = ("OpenVPN · ", "PrivateVPN WG · ", "PrivateVPN · ")
+PROFILE_PREFIX = "PrivateVPN-"
+PROTOCOLS = ("openvpn", "wireguard")
+HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.pvdata\.host$")
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,63}$")
+MAX_OUTPUT = 1 << 20
+
+
+class BackendError(RuntimeError):
+    """An error safe to show in the panel."""
+
+
+def emit(payload: dict[str, Any], exit_code: int = 0) -> None:
+    print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+    raise SystemExit(exit_code)
+
+
+def run(command: list[str], *, input_text: str | None = None, check: bool = True,
+        timeout: float = 60) -> subprocess.CompletedProcess[str]:
+    try:
+        result = subprocess.run(command, input=input_text, text=True, capture_output=True,
+                                check=False, timeout=timeout)
+    except FileNotFoundError as error:
+        raise BackendError(f"Required command not found: {command[0]}") from error
+    except subprocess.TimeoutExpired as error:
+        raise BackendError(f"{Path(command[0]).name} timed out") from error
+    if len(result.stdout) > MAX_OUTPUT:
+        raise BackendError(f"{Path(command[0]).name} returned too much output")
+    if check and result.returncode != 0:
+        message = (result.stderr or result.stdout or f"{Path(command[0]).name} failed").strip()
+        raise BackendError(" ".join(message.split())[:300])
+    return result
+
+
+# ---- state -----------------------------------------------------------------
+
+def load_state() -> dict[str, Any]:
+    try:
+        value = json.loads(STATE_FILE.read_text())
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        value = {}
+    if not isinstance(value, dict):
+        value = {}
+    value.setdefault("killSwitch", False)
+    value.setdefault("lastServer", "")
+    value.setdefault("autoConnect", False)
+    value.setdefault("protocol", "openvpn")
+    if value["protocol"] not in PROTOCOLS:
+        value["protocol"] = "openvpn"
+    return value
+
+
+def save_state(state: dict[str, Any]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = STATE_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(state, indent=2) + "\n")
+    os.chmod(temporary, 0o600)
+    temporary.replace(STATE_FILE)
+
+
+# ---- NetworkManager --------------------------------------------------------
+
+def parse_terse(line: str) -> list[str]:
+    fields: list[str] = []
+    current: list[str] = []
+    escaped = False
+    for character in line.rstrip("\n"):
+        if escaped:
+            current.append(character)
+            escaped = False
+        elif character == "\\":
+            escaped = True
+        elif character == ":":
+            fields.append("".join(current))
+            current = []
+        else:
+            current.append(character)
+    if escaped:
+        current.append("\\")
+    fields.append("".join(current))
+    return fields
+
+
+def vpn_connections(active_only: bool = False) -> list[dict[str, str]]:
+    command = [NMCLI, "--terse", "--escape", "yes", "--fields", "UUID,NAME,TYPE,DEVICE",
+               "connection", "show"]
+    if active_only:
+        command.append("--active")
+    result = run(command)
+    connections = []
+    for line in result.stdout.splitlines():
+        fields = parse_terse(line)
+        if len(fields) < 4 or fields[2] != "vpn":
+            continue
+        connections.append({"uuid": fields[0], "name": fields[1], "device": fields[3]})
+    return connections
+
+
+def vpn_data(uuid: str) -> dict[str, str]:
+    result = run([NMCLI, "--terse", "--escape", "yes", "--fields", "vpn.data",
+                  "connection", "show", "uuid", uuid], check=False)
+    data: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        fields = parse_terse(line)
+        if len(fields) < 2:
+            continue
+        for pair in fields[1].split(","):
+            if "=" in pair:
+                key, value = pair.split("=", 1)
+                data[key.strip()] = value.strip()
+    return data
+
+
+def remote_host(uuid: str) -> str:
+    remote = vpn_data(uuid).get("remote", "")
+    return remote.split(":")[0].strip().lower()
+
+
+def server_label(name: str) -> str:
+    label = name
+    for prefix in CONNECTION_PREFIXES:
+        if label.startswith(prefix):
+            label = label[len(prefix):]
+    if label.startswith(PROFILE_PREFIX):
+        label = label[len(PROFILE_PREFIX):]
+    return label
+
+
+def connection_host(uuid: str) -> str:
+    """The server host a profile points at, for either protocol."""
+    data = vpn_data(uuid)
+    remote = data.get("remote", "")
+    if remote:
+        return remote.split(":")[0].strip().lower()
+    peers = data.get("wireguard.peers", "")
+    for peer in peers.split(","):
+        for field in peer.split(";"):
+            if field.startswith("endpoint="):
+                return field[len("endpoint="):].split(":")[0].strip().lower()
+    return ""
+
+
+def connection_protocol(uuid: str) -> str:
+    data = vpn_data(uuid)
+    if data.get("remote"):
+        return "openvpn"
+    if data.get("wireguard.peers") or data.get("wireguard.private-key"):
+        return "wireguard"
+    return ""
+
+
+def find_connection(host: str, protocol: str) -> dict[str, str] | None:
+    for connection in vpn_connections():
+        if connection_host(connection["uuid"]) != host:
+            continue
+        if connection_protocol(connection["uuid"]) == protocol:
+            return connection
+    return None
+
+
+# ---- catalog ---------------------------------------------------------------
+
+def load_catalog() -> dict[str, Any]:
+    try:
+        value = json.loads(CATALOG_FILE.read_text())
+    except (FileNotFoundError, json.JSONDecodeError, OSError) as error:
+        raise BackendError("Server catalog is missing or unreadable") from error
+    if not isinstance(value, dict) or not isinstance(value.get("regions"), list):
+        raise BackendError("Server catalog is malformed")
+    return value
+
+
+def catalog_servers() -> list[dict[str, str]]:
+    servers: list[dict[str, str]] = []
+    for region in load_catalog()["regions"]:
+        region_name = str(region.get("name", ""))
+        for country in region.get("countries", []):
+            country_name = str(country.get("name", ""))
+            country_code = str(country.get("code", ""))
+            for city in country.get("cities", []):
+                host = str(city.get("host", "")).strip().lower()
+                if not HOST_RE.match(host):
+                    continue
+                servers.append({
+                    "host": host,
+                    "region": region_name,
+                    "country": country_name,
+                    "countryCode": country_code,
+                    "city": str(city.get("name", "")),
+                })
+    return servers
+
+
+def catalog_lookup() -> dict[str, dict[str, str]]:
+    return {server["host"]: server for server in catalog_servers()}
+
+
+def profile_name(server: dict[str, str], protocol: str) -> str:
+    if protocol == "wireguard":
+        return f"PrivateVPN WG · {server['country']} · {server['city']}"
+    return f"PrivateVPN · {server['region']} · {server['country']} · {server['city']}"
+
+
+def active_connection() -> dict[str, str] | None:
+    for connection in vpn_connections(active_only=True):
+        if connection["device"]:
+            return connection
+    return None
+
+
+# ---- credentials -----------------------------------------------------------
+
+def secret_lookup(field: str) -> str:
+    result = run([SECRET_TOOL, "lookup", "service", APP_ID, "field", field], check=False)
+    return result.stdout.rstrip("\n") if result.returncode == 0 else ""
+
+
+def secret_store(field: str, value: str) -> None:
+    run([SECRET_TOOL, "store", "--label", f"PrivateVPN {field}", "service", APP_ID,
+         "field", field], input_text=value)
+
+
+def secret_clear() -> None:
+    run([SECRET_TOOL, "clear", "service", APP_ID], check=False)
+
+
+# ---- kill switch -----------------------------------------------------------
+
+def killswitch_installed() -> bool:
+    return os.access(KILLSWITCH, os.X_OK)
+
+
+def killswitch_status() -> bool:
+    if not killswitch_installed():
+        return False
+    result = run([SUDO, "-n", KILLSWITCH, "status"], check=False, timeout=10)
+    try:
+        return bool(json.loads(result.stdout).get("enabled"))
+    except (json.JSONDecodeError, AttributeError):
+        return False
+
+
+def killswitch_set(enabled: bool) -> None:
+    if not killswitch_installed():
+        raise BackendError("Kill switch helper is not installed")
+    result = run([SUDO, "-n", KILLSWITCH, "on" if enabled else "off"], check=False, timeout=20)
+    if result.returncode != 0:
+        message = (result.stderr or result.stdout).strip()
+        if "password is required" in message or "a terminal is required" in message:
+            raise BackendError("Kill switch needs the sudoers rule; see the plugin README")
+        raise BackendError(" ".join(message.split())[:300] or "Kill switch failed")
+
+
+# ---- commands --------------------------------------------------------------
+
+def command_status(args: argparse.Namespace) -> None:
+    state = load_state()
+    active = active_connection()
+    connections = vpn_connections()
+    killswitch = killswitch_status()
+    if killswitch != state["killSwitch"]:
+        state["killSwitch"] = killswitch
+        save_state(state)
+    try:
+        catalog_size = len(catalog_servers())
+    except BackendError:
+        catalog_size = 0
+    emit({
+        "ok": True,
+        "connected": active is not None,
+        "server": server_label(active["name"]) if active else "",
+        "serverHost": connection_host(active["uuid"]) if active else "",
+        "uuid": active["uuid"] if active else "",
+        "device": active["device"] if active else "",
+        "protocol": state["protocol"],
+        "protocols": list(PROTOCOLS),
+        "killSwitch": killswitch,
+        "killSwitchInstalled": killswitch_installed(),
+        "hasCredentials": bool(secret_lookup("username") and secret_lookup("password")),
+        "lastServer": state["lastServer"],
+        "autoConnect": state["autoConnect"],
+        "profiles": len(connections),
+        "catalogSize": catalog_size,
+    })
+
+
+def command_servers(args: argparse.Namespace) -> None:
+    state = load_state()
+    protocol = state["protocol"]
+    profiles: dict[str, dict[str, str]] = {}
+    for connection in vpn_connections():
+        if connection_protocol(connection["uuid"]) != protocol:
+            continue
+        host = connection_host(connection["uuid"])
+        if host:
+            profiles[host] = connection
+    servers = []
+    for server in catalog_servers():
+        entry = dict(server)
+        connection = profiles.get(server["host"])
+        entry["available"] = connection is not None
+        entry["uuid"] = connection["uuid"] if connection else ""
+        servers.append(entry)
+    emit({"ok": True, "protocol": protocol, "servers": servers})
+
+
+def command_connect(args: argparse.Namespace) -> None:
+    host = str(args.host or "").strip().lower()
+    if not HOST_RE.match(host):
+        raise BackendError("Unknown server")
+    state = load_state()
+    protocol = state["protocol"]
+
+    connection = find_connection(host, protocol)
+    if connection is None:
+        raise BackendError(f"No {protocol} profile for this server; sync servers first")
+
+    current = active_connection()
+    if current and current["uuid"] == connection["uuid"]:
+        emit({"ok": True, "message": "Already connected"})
+    if current:
+        run([NMCLI, "connection", "down", "uuid", current["uuid"]], check=False, timeout=30)
+
+    if protocol == "openvpn":
+        username = secret_lookup("username")
+        password = secret_lookup("password")
+        if not username or not password:
+            raise BackendError("Save your PrivateVPN account first")
+        run([NMCLI, "connection", "modify", "uuid", connection["uuid"],
+             "vpn.user-name", username], timeout=20)
+        descriptor, password_file = tempfile.mkstemp(prefix="privatevpn-", text=True)
+        try:
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "w") as stream:
+                stream.write(f"vpn.secrets.password:{password}\n")
+            run([NMCLI, "connection", "up", "uuid", connection["uuid"],
+                 "passwd-file", password_file], timeout=90)
+        finally:
+            run([NMCLI, "connection", "modify", "uuid", connection["uuid"],
+                 "vpn.user-name", ""], check=False, timeout=20)
+            try:
+                os.unlink(password_file)
+            except FileNotFoundError:
+                pass
+    else:
+        run([NMCLI, "connection", "up", "uuid", connection["uuid"]], timeout=90)
+
+    state["lastServer"] = host
+    save_state(state)
+    emit({"ok": True, "message": f"Connected to {server_label(connection['name'])}"})
+
+
+def command_disconnect(args: argparse.Namespace) -> None:
+    active = active_connection()
+    if active is None:
+        emit({"ok": True, "message": "Not connected"})
+    run([NMCLI, "connection", "down", "uuid", active["uuid"]], timeout=30)
+    emit({"ok": True, "message": f"Disconnected from {server_label(active['name'])}"})
+
+
+def command_save_credentials(args: argparse.Namespace) -> None:
+    try:
+        payload = json.loads(sys.stdin.readline())
+    except json.JSONDecodeError as error:
+        raise BackendError("Invalid credentials payload") from error
+    username = str(payload.get("username", "")).strip()
+    password = str(payload.get("password", ""))
+    if not username or not password:
+        raise BackendError("Username and password are required")
+    if len(username) > 128 or len(password) > 256:
+        raise BackendError("Username or password is too long")
+    secret_store("username", username)
+    secret_store("password", password)
+    emit({"ok": True, "message": "Account saved"})
+
+
+def command_forget_credentials(args: argparse.Namespace) -> None:
+    secret_clear()
+    emit({"ok": True, "message": "Account removed"})
+
+
+def command_set_killswitch(args: argparse.Namespace) -> None:
+    enabled = args.state == "on"
+    killswitch_set(enabled)
+    state = load_state()
+    state["killSwitch"] = enabled
+    save_state(state)
+    emit({"ok": True, "killSwitch": enabled})
+
+
+def command_set_auto_connect(args: argparse.Namespace) -> None:
+    state = load_state()
+    state["autoConnect"] = args.state == "on"
+    save_state(state)
+    emit({"ok": True, "autoConnect": state["autoConnect"]})
+
+
+def command_set_protocol(args: argparse.Namespace) -> None:
+    protocol = str(args.protocol or "").strip().lower()
+    if protocol not in PROTOCOLS:
+        raise BackendError("Unknown protocol")
+    state = load_state()
+    state["protocol"] = protocol
+    save_state(state)
+    emit({"ok": True, "protocol": protocol})
+
+
+def command_catalog(args: argparse.Namespace) -> None:
+    emit({"ok": True, "catalog": load_catalog(), "servers": catalog_servers()})
+
+
+# ---- server sync -----------------------------------------------------------
+
+def openvpn_template() -> str:
+    if TEMPLATE_FILE.is_file():
+        return TEMPLATE_FILE.read_text()
+    for candidate in sorted(CONFIG_DIR.glob("*.ovpn")):
+        try:
+            text = candidate.read_text()
+        except OSError:
+            continue
+        if "remote " in text and "<ca>" in text:
+            return text
+    raise BackendError("No OpenVPN template found; keep one .ovpn in ~/.config/openvpn")
+
+
+def render_openvpn(template: str, host: str) -> str:
+    lines: list[str] = []
+    replaced = False
+    for line in template.splitlines():
+        if line.strip().startswith("remote "):
+            if not replaced:
+                lines.append(f"remote {host} 1194 udp")
+                replaced = True
+            continue
+        lines.append(line)
+    if not replaced:
+        lines.insert(0, f"remote {host} 1194 udp")
+    return "\n".join(lines) + "\n"
+
+
+def rename_connection(uuid: str, name: str) -> None:
+    run([NMCLI, "connection", "modify", "uuid", uuid, "connection.id", name],
+        check=False, timeout=20)
+
+
+def sync_openvpn() -> dict[str, int]:
+    template = openvpn_template()
+    OPENVPN_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    servers = catalog_servers()
+    wanted = {server["host"] for server in servers}
+    for connection in vpn_connections():
+        if connection_protocol(connection["uuid"]) != "openvpn":
+            continue
+        host = connection_host(connection["uuid"])
+        if host and host not in wanted:
+            run([NMCLI, "connection", "delete", "uuid", connection["uuid"]],
+                check=False, timeout=30)
+    imported = 0
+    for server in servers:
+        path = OPENVPN_DIR / f"{server['host']}.ovpn"
+        path.write_text(render_openvpn(template, server["host"]))
+        os.chmod(path, 0o600)
+        existing = find_connection(server["host"], "openvpn")
+        if existing:
+            rename_connection(existing["uuid"], profile_name(server, "openvpn"))
+            imported += 1
+            continue
+        result = run([NMCLI, "connection", "import", "type", "openvpn", "file", str(path)],
+                     check=False, timeout=60)
+        if result.returncode != 0:
+            continue
+        created = find_connection(server["host"], "openvpn")
+        if created:
+            rename_connection(created["uuid"], profile_name(server, "openvpn"))
+            imported += 1
+    return {"imported": imported, "total": len(servers)}
+
+
+def sync_wireguard() -> dict[str, int]:
+    WIREGUARD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    configs = sorted(WIREGUARD_DIR.glob("*.conf"))
+    if not configs:
+        raise BackendError(
+            "No WireGuard configs in ~/.config/privatevpn/wireguard; "
+            "download them from the PrivateVPN control panel")
+    lookup = catalog_lookup()
+    imported = 0
+    for path in configs:
+        try:
+            text = path.read_text()
+        except OSError:
+            continue
+        host = ""
+        for line in text.splitlines():
+            if line.strip().lower().startswith("endpoint"):
+                host = line.split("=", 1)[1].strip().split(":")[0].strip().lower()
+                break
+        if not HOST_RE.match(host):
+            continue
+        server = lookup.get(host, {"country": "", "city": host})
+        existing = find_connection(host, "wireguard")
+        if existing:
+            rename_connection(existing["uuid"], profile_name(server, "wireguard"))
+            imported += 1
+            continue
+        result = run([NMCLI, "connection", "import", "type", "wireguard", "file", str(path)],
+                     check=False, timeout=60)
+        if result.returncode != 0:
+            continue
+        created = find_connection(host, "wireguard")
+        if created:
+            rename_connection(created["uuid"], profile_name(server, "wireguard"))
+            imported += 1
+    return {"imported": imported, "total": len(configs)}
+
+
+def command_sync_servers(args: argparse.Namespace) -> None:
+    protocol = str(args.protocol or load_state()["protocol"]).strip().lower()
+    if protocol not in PROTOCOLS:
+        raise BackendError("Unknown protocol")
+    result = sync_openvpn() if protocol == "openvpn" else sync_wireguard()
+    emit({"ok": True, "protocol": protocol, **result})
+
+
+def command_install_killswitch(args: argparse.Namespace) -> None:
+    helper = Path(__file__).resolve().parent / "privatevpn-killswitch"
+    if not helper.is_file():
+        raise BackendError("Kill switch helper source is missing")
+    if not shutil.which("sudo"):
+        raise BackendError("sudo is not available")
+    user = os.environ.get("SUDO_USER") or os.environ.get("USER") or ""
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user):
+        raise BackendError("Could not determine the user for the sudoers rule")
+    # The helper is copied from this plugin folder, which the user owns, so
+    # the copy is made by root and then locked down: root-owned, not writable
+    # by anyone else, and the only thing sudoers lets the user run.
+    sudoers = (
+        f"Cmnd_Alias PRIVATEVPN_KILLSWITCH = {KILLSWITCH} on, {KILLSWITCH} off, {KILLSWITCH} status\n"
+        f"{user} ALL=(root) NOPASSWD: PRIVATEVPN_KILLSWITCH\n"
+    )
+    handle = tempfile.NamedTemporaryFile("w", prefix="privatevpn-sudoers-", delete=False)
+    try:
+        handle.write(sudoers)
+        handle.close()
+        os.chmod(handle.name, 0o600)
+        script = (
+            "set -e; "
+            f"visudo -cf {shlex_quote(handle.name)} >/dev/null; "
+            f"install -o root -g root -m 0755 {shlex_quote(str(helper))} {KILLSWITCH}; "
+            f"install -o root -g root -m 0440 {shlex_quote(handle.name)} "
+            "/etc/sudoers.d/privatevpn-killswitch"
+        )
+        result = subprocess.run(["sudo", "sh", "-c", script], text=True, capture_output=True,
+                                check=False)
+        if result.returncode != 0:
+            message = (result.stderr or result.stdout).strip()
+            raise BackendError(" ".join(message.split())[:300] or "Installation failed")
+    finally:
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+    emit({"ok": True, "message": "Kill switch installed"})
+
+
+def shlex_quote(value: str) -> str:
+    import shlex
+    return shlex.quote(value)
+
+
+def parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(description=__doc__)
+    subparsers = root.add_subparsers(dest="command", required=True)
+
+    for name, handler in (
+        ("status", command_status),
+        ("servers", command_servers),
+        ("catalog", command_catalog),
+        ("disconnect", command_disconnect),
+        ("save-credentials", command_save_credentials),
+        ("forget-credentials", command_forget_credentials),
+        ("install-killswitch", command_install_killswitch),
+    ):
+        subparsers.add_parser(name).set_defaults(handler=handler)
+
+    connect = subparsers.add_parser("connect")
+    connect.add_argument("--host", required=True)
+    connect.set_defaults(handler=command_connect)
+
+    killswitch = subparsers.add_parser("set-killswitch")
+    killswitch.add_argument("state", choices=["on", "off"])
+    killswitch.set_defaults(handler=command_set_killswitch)
+
+    auto = subparsers.add_parser("set-auto-connect")
+    auto.add_argument("state", choices=["on", "off"])
+    auto.set_defaults(handler=command_set_auto_connect)
+
+    protocol = subparsers.add_parser("set-protocol")
+    protocol.add_argument("protocol", choices=list(PROTOCOLS))
+    protocol.set_defaults(handler=command_set_protocol)
+
+    sync = subparsers.add_parser("sync-servers")
+    sync.add_argument("--protocol", choices=list(PROTOCOLS), default="")
+    sync.set_defaults(handler=command_sync_servers)
+    return root
+
+
+def main() -> None:
+    args = parser().parse_args()
+    try:
+        args.handler(args)
+    except BackendError as error:
+        emit({"ok": False, "error": str(error)}, 1)
+    except Exception as error:  # Keep unexpected failures visible without a traceback in the panel.
+        emit({"ok": False, "error": f"Unexpected backend error: {error}"}, 1)
+
+
+if __name__ == "__main__":
+    main()

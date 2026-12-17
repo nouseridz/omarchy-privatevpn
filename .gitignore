@@ -1,0 +1,7 @@
+# Python bytecode
+__pycache__/
+*.pyc
+
+# PrivateVPN's CA certificate and tls-auth key. Not ours to redistribute;
+# the backend falls back to the user's own .ovpn files in ~/.config/openvpn.
+templates/openvpn.ovpn

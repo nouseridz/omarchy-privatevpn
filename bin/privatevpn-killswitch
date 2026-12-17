@@ -5,9 +5,12 @@
 # only through a sudoers rule that allows exactly "on", "off" and "status".
 #
 # While it is on, the only traffic that leaves this machine is traffic through
-# a tun/wg interface, the OpenVPN transport to the PrivateVPN servers, DHCP,
-# and the local network (minus DNS, so a dropped tunnel cannot leak queries to
-# the router). Everything else, IPv6 included, is dropped.
+# a tun/wg interface, OpenVPN transport (UDP/TCP 1194) to the PrivateVPN
+# server addresses, DHCP, and the local network (minus DNS, so a dropped
+# tunnel cannot leak queries to the router). Everything else, IPv6 included,
+# is dropped. The VPN transport exceptions are scoped to the resolved server
+# addresses; if none resolve, the ruleset is refused and the previous table
+# stays in place.
 
 set -euo pipefail
 
@@ -16,97 +19,97 @@ CONFIG_DIR_NAME=".config/openvpn"
 LAN="10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16"
 
 fail() {
-  printf '{"ok":false,"error":"%s"}\n' "$1"
-  exit 1
+printf '{"ok":false,"error":"%s"}\n' "$1"
+exit 1
 }
 
 [ "$(id -u)" -eq 0 ] || fail "must run as root"
 
 action="${1:-}"
 case "$action" in
-  on|off|status) ;;
-  *) fail "usage: privatevpn-killswitch on|off|status" ;;
+on|off|status) ;;
+*) fail "usage: privatevpn-killswitch on|off|status" ;;
 esac
 
 # The VPN server addresses, resolved from the profiles the user already has.
-# Allowing them by address keeps the tunnel able to reconnect while the switch
-# is on, without opening a port to the whole internet.
+# Allowing exactly these addresses keeps the tunnel able to reconnect while
+# the switch is on, without opening port 1194 to the whole internet.
 server_ips() {
-  local home dir
-  home="$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)"
-  dir="${home}/${CONFIG_DIR_NAME}"
-  [ -d "$dir" ] || return 0
-  grep -rhoE '^[[:space:]]*remote[[:space:]]+[^[:space:]]+' "$dir" --include='*.ovpn' 2>/dev/null \
-    | awk '{print $2}' \
-    | sort -u \
-    | while read -r host; do
-        getent ahostsv4 "$host" 2>/dev/null | awk '{print $1}'
-      done \
-    | sort -u
+local home dir
+home="$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)"
+dir="${home}/${CONFIG_DIR_NAME}"
+[ -d "$dir" ] || return 0
+grep -rhoE '^[[:space:]]*remote[[:space:]]+[^[:space:]]+' "$dir" --include='*.ovpn' 2>/dev/null \
+| awk '{print $2}' \
+| sort -u \
+| while read -r host; do
+getent ahostsv4 "$host" 2>/dev/null | awk '{print $1}'
+done \
+| sort -u
 }
 
+# Build the complete table and load it with a single `nft -f`. nftables
+# transactionally applies a multi-command file: `delete table` followed by
+# `table inet ... { }` inside one file means a rejected replacement leaves the
+# previous table untouched instead of leaving the machine without a switch.
 apply() {
-  local ips set ruleset
-  ips="$(server_ips)"
-  set=""
-  if [ -n "$ips" ]; then
-    set="$(printf '%s\n' "$ips" | paste -sd, -)"
-  fi
+local ips set ruleset
+ips="$(server_ips)"
+if [ -z "$ips" ]; then
+fail "no PrivateVPN server addresses resolved; keeping previous rules"
+fi
+set="$(printf '%s\n' "$ips" | paste -sd, -)"
 
-  ruleset="$(mktemp /run/privatevpn-killswitch.XXXXXX)"
-  {
-    printf 'table inet %s {\n' "$TABLE"
-    printf '  chain output {\n'
-    printf '    type filter hook output priority 0; policy accept;\n'
-    printf '    oifname "lo" accept\n'
-    printf '    oifname "tun*" accept\n'
-    printf '    oifname "wg*" accept\n'
-    printf '    udp dport 1194 accept\n'
-    printf '    tcp dport 1194 accept\n'
-    if [ -n "$set" ]; then
-      printf '    ip daddr { %s } accept\n' "$set"
-    fi
-    printf '    udp dport 67 accept\n'
-    printf '    udp sport 68 accept\n'
-    printf '    ip daddr { %s } udp dport 53 drop\n' "$LAN"
-    printf '    ip daddr { %s } tcp dport 53 drop\n' "$LAN"
-    printf '    ip daddr { %s } accept\n' "$LAN"
-    printf '    ip6 daddr { fe80::/10, fc00::/7 } accept\n'
-    printf '    drop\n'
-    printf '  }\n'
-    printf '  chain forward {\n'
-    printf '    type filter hook forward priority 0; policy accept;\n'
-    printf '    oifname "tun*" accept\n'
-    printf '    iifname "tun*" accept\n'
-    printf '    oifname "wg*" accept\n'
-    printf '    iifname "wg*" accept\n'
-    printf '    drop\n'
-    printf '  }\n'
-    printf '}\n'
-  } > "$ruleset"
+ruleset="$(mktemp /run/privatevpn-killswitch.XXXXXX)"
+trap 'rm -f "$ruleset"' RETURN
+{
+printf 'delete table inet %s\n' "$TABLE"
+printf 'table inet %s {\n' "$TABLE"
+printf ' chain output {\n'
+printf ' type filter hook output priority 0; policy accept;\n'
+printf ' oifname "lo" accept\n'
+printf ' oifname "tun*" accept\n'
+printf ' oifname "wg*" accept\n'
+printf ' ip daddr { %s } udp dport 1194 accept\n' "$set"
+printf ' ip daddr { %s } tcp dport 1194 accept\n' "$set"
+printf ' udp dport 67 accept\n'
+printf ' udp sport 68 accept\n'
+printf ' ip daddr { %s } udp dport 53 drop\n' "$LAN"
+printf ' ip daddr { %s } tcp dport 53 drop\n' "$LAN"
+printf ' ip daddr { %s } accept\n' "$LAN"
+printf ' ip6 daddr { fe80::/10, fc00::/7 } accept\n'
+printf ' drop\n'
+printf ' }\n'
+printf ' chain forward {\n'
+printf ' type filter hook forward priority 0; policy accept;\n'
+printf ' oifname "tun*" accept\n'
+printf ' iifname "tun*" accept\n'
+printf ' oifname "wg*" accept\n'
+printf ' iifname "wg*" accept\n'
+printf ' drop\n'
+printf ' }\n'
+printf '}\n'
+} > "$ruleset"
 
-  nft delete table inet "$TABLE" 2>/dev/null || true
-  if ! nft -f "$ruleset"; then
-    rm -f "$ruleset"
-    fail "nftables rejected the ruleset"
-  fi
-  rm -f "$ruleset"
+if ! nft -f "$ruleset"; then
+fail "nftables rejected the ruleset"
+fi
 }
 
 case "$action" in
-  on)
-    apply
-    printf '{"ok":true,"enabled":true}\n'
-    ;;
-  off)
-    nft delete table inet "$TABLE" 2>/dev/null || true
-    printf '{"ok":true,"enabled":false}\n'
-    ;;
-  status)
-    if nft list table inet "$TABLE" >/dev/null 2>&1; then
-      printf '{"ok":true,"enabled":true}\n'
-    else
-      printf '{"ok":true,"enabled":false}\n'
-    fi
-    ;;
+on)
+apply
+printf '{"ok":true,"enabled":true}\n'
+;;
+off)
+nft delete table inet "$TABLE" 2>/dev/null || true
+printf '{"ok":true,"enabled":false}\n'
+;;
+status)
+if nft list table inet "$TABLE" >/dev/null 2>&1; then
+printf '{"ok":true,"enabled":true}\n'
+else
+printf '{"ok":true,"enabled":false}\n'
+fi
+;;
 esac

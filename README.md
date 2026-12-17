@@ -79,8 +79,10 @@ Install it once from the panel (**Install** next to the kill-switch row). It
 opens a terminal and asks for your password, then writes:
 
 - `/usr/local/bin/privatevpn-killswitch` — root-owned, mode `0755`
-- `/etc/sudoers.d/privatevpn-killswitch` — root-owned, mode `0440`, validated
-  with `visudo -cf` before it is installed
+- `/etc/sudoers.d/privatevpn-killswitch` — root-owned, mode `0440`. Root stages
+  its own copy of the policy and helper in a root-owned directory under
+  `/run`, validates the staged policy with `visudo -cf`, and installs those
+  same protected bytes.
 
 The rule is scoped to your user and to those three arguments only.
 
@@ -100,6 +102,12 @@ The rule is scoped to your user and to those three arguments only.
 
 The `forward` chain accepts only `tun*`/`wg*` and drops the rest, so containers
 and VMs cannot bypass the tunnel.
+
+The OpenVPN transport exceptions (UDP/TCP 1194) are scoped to the resolved
+addresses of the servers in your `.ovpn` files, not opened to every host. If no
+server address resolves, `on` refuses to apply a ruleset and keeps the previous
+table in place. The ruleset is loaded as one nftables transaction, so a rejected
+update leaves the running rules untouched.
 
 Because LAN DNS is dropped, a local resolver (router, Pi-hole) stops answering
 while the switch is armed. Point the system at a DNS server reachable through

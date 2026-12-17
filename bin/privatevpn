@@ -570,9 +570,11 @@ def command_install_killswitch(args: argparse.Namespace) -> None:
     user = os.environ.get("SUDO_USER") or os.environ.get("USER") or ""
     if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user):
         raise BackendError("Could not determine the user for the sudoers rule")
-    # The helper is copied from this plugin folder, which the user owns, so
-    # the copy is made by root and then locked down: root-owned, not writable
-    # by anyone else, and the only thing sudoers lets the user run.
+    # The plugin folder is owned by the user, so nothing in it is trusted at
+    # install time. Root stages its own copies of the helper and the sudoers
+    # policy in a root-owned directory, validates the staged policy with
+    # visudo, and installs those same protected files. The user-writable
+    # originals are only read once, into root-owned storage.
     sudoers = (
         f"Cmnd_Alias PRIVATEVPN_KILLSWITCH = {KILLSWITCH} on, {KILLSWITCH} off, {KILLSWITCH} status\n"
         f"{user} ALL=(root) NOPASSWD: PRIVATEVPN_KILLSWITCH\n"
@@ -582,11 +584,20 @@ def command_install_killswitch(args: argparse.Namespace) -> None:
         handle.write(sudoers)
         handle.close()
         os.chmod(handle.name, 0o600)
+        # PID-stamped so concurrent installs cannot share a staging directory.
+        staging = f"/run/privatevpn-install.{os.getpid()}"
         script = (
-            "set -e; "
-            f"visudo -cf {shlex_quote(handle.name)} >/dev/null; "
-            f"install -o root -g root -m 0755 {shlex_quote(str(helper))} {KILLSWITCH}; "
-            f"install -o root -g root -m 0440 {shlex_quote(handle.name)} "
+            "set -eu; "
+            f"stage='{staging}'; "
+            "trap 'rm -rf \"$stage\"' EXIT; "
+            "rm -rf \"$stage\"; "
+            "install -d -o root -g root -m 0700 \"$stage\"; "
+            f"install -o root -g root -m 0755 {shlex_quote(str(helper))} \"$stage/helper\"; "
+            f"install -o root -g root -m 0440 {shlex_quote(handle.name)} \"$stage/sudoers\"; "
+            # Validate the protected copy, not the user's file.
+            "visudo -cf \"$stage/sudoers\" >/dev/null; "
+            f"install -o root -g root -m 0755 \"$stage/helper\" {KILLSWITCH}; "
+            "install -o root -g root -m 0440 \"$stage/sudoers\" "
             "/etc/sudoers.d/privatevpn-killswitch"
         )
         result = subprocess.run(["sudo", "sh", "-c", script], text=True, capture_output=True,

@@ -63,7 +63,13 @@ set="$(printf '%s\n' "$ips" | paste -sd, -)"
 ruleset="$(mktemp /run/privatevpn-killswitch.XXXXXX)"
 trap 'rm -f "$ruleset"' RETURN
 {
+# `delete table` fails if the table does not exist, so only extend the
+# transaction with it when there is a live table to replace. Both cases stay a
+# single `nft -f` transaction: first enable, repeated enable, and enable after
+# disable all commit atomically.
+if nft list table inet "$TABLE" >/dev/null 2>&1; then
 printf 'delete table inet %s\n' "$TABLE"
+fi
 printf 'table inet %s {\n' "$TABLE"
 printf ' chain output {\n'
 printf ' type filter hook output priority 0; policy accept;\n'

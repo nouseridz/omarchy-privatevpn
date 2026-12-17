@@ -108,13 +108,30 @@ the tunnel, or turn the switch off when you need the LAN resolver.
 ## Install
 
 ```bash
-git clone https://github.com/<you>/omarchy-privatevpn ~/.config/omarchy/plugins/atiku.privatevpn
+git clone https://github.com/nouseridz/omarchy-privatevpn ~/.config/omarchy/plugins/atiku.privatevpn
 omarchy plugin enable atiku.privatevpn
 omarchy bar put atiku.privatevpn --section right
 ```
 
 Then open the panel, **Sign in** with your PrivateVPN account, and press
 **Sync** to generate the profiles.
+
+## Remove
+
+```bash
+omarchy bar remove atiku.privatevpn
+omarchy plugin disable atiku.privatevpn
+rm -rf ~/.config/omarchy/plugins/atiku.privatevpn
+```
+
+If you installed the kill switch, remove it and its sudoers rule:
+
+```bash
+sudo rm -f /usr/local/bin/privatevpn-killswitch /etc/sudoers.d/privatevpn-killswitch
+```
+
+The generated NetworkManager profiles (`PrivateVPN · …`) and the keyring entry
+stay until you delete them with `nmcli connection delete` and `secret-tool clear`.
 
 ## Files
 

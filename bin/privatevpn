@@ -33,6 +33,11 @@ TEMPLATE_FILE = PLUGIN_DIR / "templates/openvpn.ovpn"
 OPENVPN_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "privatevpn/openvpn"
 WIREGUARD_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "privatevpn/wireguard"
 KILLSWITCH = "/usr/local/bin/privatevpn-killswitch"
+# SHA-256 of the reviewed bin/privatevpn-killswitch. The installer refuses to
+# promote a helper that does not match it, so a locally modified or swapped
+# helper can never become the persistent root executable. Bump this whenever
+# the helper changes.
+KILLSWITCH_SHA256 = "2ec1239d4bb9d8d5f6a8867168561086be1fde00a813b959081a32915a4c2963"
 SUDO = "/usr/bin/sudo"
 NMCLI = "/usr/bin/nmcli"
 SECRET_TOOL = "/usr/bin/secret-tool"
@@ -565,6 +570,14 @@ def command_install_killswitch(args: argparse.Namespace) -> None:
     helper = Path(__file__).resolve().parent / "privatevpn-killswitch"
     if not helper.is_file():
         raise BackendError("Kill switch helper source is missing")
+    # The plugin folder is user-writable; the helper must match the reviewed
+    # SHA-256 before root stages it.
+    import hashlib
+    actual_hash = hashlib.sha256(helper.read_bytes()).hexdigest()
+    if actual_hash != KILLSWITCH_SHA256:
+        raise BackendError(
+            f"Kill switch helper mismatch (got {actual_hash}); "
+            f"expected {KILLSWITCH_SHA256}")
     if not shutil.which("sudo"):
         raise BackendError("sudo is not available")
     user = os.environ.get("SUDO_USER") or os.environ.get("USER") or ""
@@ -594,7 +607,11 @@ def command_install_killswitch(args: argparse.Namespace) -> None:
             "install -d -o root -g root -m 0700 \"$stage\"; "
             f"install -o root -g root -m 0755 {shlex_quote(str(helper))} \"$stage/helper\"; "
             f"install -o root -g root -m 0440 {shlex_quote(handle.name)} \"$stage/sudoers\"; "
-            # Validate the protected copy, not the user's file.
+            # Verify the protected copy, not the user's file: the hash is
+            # checked after staging so a swap during the copy is caught, and
+            # the same bytes that were checked are the ones installed.
+            f"printf '%s  %s\\n' {KILLSWITCH_SHA256} \"$stage/helper\" | sha256sum -c - >/dev/null; "
+            # Validate the protected policy copy.
             "visudo -cf \"$stage/sudoers\" >/dev/null; "
             f"install -o root -g root -m 0755 \"$stage/helper\" {KILLSWITCH}; "
             "install -o root -g root -m 0440 \"$stage/sudoers\" "
